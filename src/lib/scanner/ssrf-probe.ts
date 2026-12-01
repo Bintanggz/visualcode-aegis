@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import { ScannerError } from "@/lib/scanner/errors";
+import type { ProbeRequestFn } from "@/lib/scanner/types";
 import {
   validateTargetUrlWithDns,
   type DnsLookupFn,
@@ -17,6 +18,12 @@ export interface SsrfProbeOptions {
   maxRedirects?: number;
   signal?: AbortSignal;
   lookupFn?: DnsLookupFn;
+  requestFn?: ProbeRequestFn;
+}
+
+export interface RedirectHop {
+  url: string;
+  statusCode: number;
 }
 
 export interface SsrfProbeResponse {
@@ -26,8 +33,15 @@ export interface SsrfProbeResponse {
   body: string;
   latencyMs: number;
   redirectCount: number;
+  redirectChain: RedirectHop[];
   pinnedAddress: string;
 }
+
+const defaultRequestFn: ProbeRequestFn = (protocol, options, callback) => {
+  return protocol === "https:"
+    ? https.request(options, callback)
+    : http.request(options, callback);
+};
 
 async function singlePinnedHop(
   rawUrl: string,
@@ -37,6 +51,7 @@ async function singlePinnedHop(
     maxBytes: number;
     signal?: AbortSignal;
     lookupFn?: DnsLookupFn;
+    requestFn: ProbeRequestFn;
   }
 ): Promise<{
   statusCode: number;
@@ -101,37 +116,20 @@ async function singlePinnedHop(
       res.on("error", (err) => finishReject(err));
     };
 
-    const req =
-      target.protocol === "https:"
-        ? https.request(
-            {
-              host: pinned.address,
-              port: target.port,
-              path: pathWithQuery,
-              method: options.method,
-              servername: target.hostname,
-              headers: {
-                Host: target.hostname,
-                "User-Agent": "Aegis-Scanner/1.0",
-              },
-              timeout: options.timeoutMs,
-            },
-            onResponse
-          )
-        : http.request(
-            {
-              host: pinned.address,
-              port: target.port,
-              path: pathWithQuery,
-              method: options.method,
-              headers: {
-                Host: target.hostname,
-                "User-Agent": "Aegis-Scanner/1.0",
-              },
-              timeout: options.timeoutMs,
-            },
-            onResponse
-          );
+    const reqOptions: http.RequestOptions & https.RequestOptions = {
+      host: pinned.address,
+      port: target.port,
+      path: pathWithQuery,
+      method: options.method,
+      headers: {
+        Host: target.hostname,
+        "User-Agent": "Aegis-Scanner/1.0",
+      },
+      timeout: options.timeoutMs,
+      ...(target.protocol === "https:" ? { servername: target.hostname } : {}),
+    };
+
+    const req = options.requestFn(target.protocol, reqOptions, onResponse);
 
     const onAbort = () => {
       req.destroy(new ScannerError("CANCELLED", "Scan execution was cancelled."));
@@ -160,18 +158,30 @@ export async function ssrfSafeProbe(
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_PROBE_MAX_BYTES;
   const maxRedirects = options.maxRedirects ?? MAX_SCAN_REDIRECTS;
+  const requestFn = options.requestFn ?? defaultRequestFn;
 
   const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   let currentUrl = rawUrl;
   let redirectCount = 0;
+  const redirectChain: RedirectHop[] = [];
 
   while (true) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new ScannerError(
+        "TIMEOUT",
+        `Total request timed out after ${timeoutMs}ms.`
+      );
+    }
+
     const hop = await singlePinnedHop(currentUrl, {
       method,
-      timeoutMs,
+      timeoutMs: remainingMs,
       maxBytes,
       signal: options.signal,
       lookupFn: options.lookupFn,
+      requestFn,
     });
 
     const isRedirect =
@@ -184,6 +194,7 @@ export async function ssrfSafeProbe(
         body: hop.body,
         latencyMs: Date.now() - startedAt,
         redirectCount,
+        redirectChain,
         pinnedAddress: hop.pinnedAddress,
       };
     }
@@ -194,6 +205,11 @@ export async function ssrfSafeProbe(
         `Exceeded maximum of ${maxRedirects} redirects.`
       );
     }
+
+    redirectChain.push({
+      url: hop.normalizedUrl,
+      statusCode: hop.statusCode,
+    });
 
     const nextUrl = new URL(hop.headers.location!, hop.normalizedUrl).toString();
     currentUrl = nextUrl;

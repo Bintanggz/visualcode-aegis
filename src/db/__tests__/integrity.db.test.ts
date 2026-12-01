@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
@@ -29,6 +30,7 @@ import {
   createQueuedScan,
   transitionScanStatus,
 } from "@/lib/scanner/lifecycle";
+import { httpScannerModule } from "@/lib/scanner/modules/http";
 import { ScannerRegistry } from "@/lib/scanner/registry";
 
 const db = getDb();
@@ -592,5 +594,52 @@ describe("Neon PostgreSQL — Real Composite FK & Cascade/Set-Null Integrity", (
       .from(scanFindings)
       .where(eq(scanFindings.scanId, scan1.scanId));
     expect(persistedFindings.length).toBe(1);
+
+    // 6. Execute real httpScannerModule via executeScan against mocked HTTP transport
+    const httpScan = await createQueuedScan(userA!.id, verifiedSite2!.id, "MANUAL", {
+      db,
+      skipRateLimit: true,
+    });
+    const httpRegistry = new ScannerRegistry().register(httpScannerModule);
+
+    const mockHttpTransport = (
+      _protocol: "http:" | "https:",
+      _opts: unknown,
+      cb: (res: import("node:http").IncomingMessage) => void
+    ) => {
+      const req = new EventEmitter() as import("node:http").ClientRequest;
+      req.end = () => {
+        const res = new EventEmitter() as import("node:http").IncomingMessage;
+        res.statusCode = 200;
+        res.headers = {
+          "content-type": "text/html; charset=utf-8",
+          "content-length": "2",
+        };
+        res.destroy = () => res;
+        cb(res);
+        res.emit("data", Buffer.from("ok"));
+        res.emit("end");
+        return req;
+      };
+      req.destroy = () => req;
+      return req;
+    };
+
+    const httpOutcome = await executeScan(
+      userA!.id,
+      verifiedSite2!.id,
+      httpScan.scanId,
+      httpScan.url,
+      httpRegistry,
+      {
+        db,
+        lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+        probeRequestFn: mockHttpTransport,
+      }
+    );
+
+    expect(httpOutcome.lifecycleStatus).toBe("COMPLETED");
+    expect(httpOutcome.siteStatus).toBe("UP");
+    expect(httpOutcome.findingsCount).toBeGreaterThanOrEqual(1);
   }, 60_000);
 });

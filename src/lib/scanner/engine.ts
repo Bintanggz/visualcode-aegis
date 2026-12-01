@@ -7,6 +7,7 @@ import { transitionScanStatus } from "@/lib/scanner/lifecycle";
 import type { ScannerRegistry } from "@/lib/scanner/registry";
 import {
   scanFindingInputSchema,
+  type ProbeRequestFn,
   type ScanExecutionContext,
   type ScanFindingInput,
   type ScanLifecycleStatus,
@@ -22,6 +23,7 @@ export const DEFAULT_MODULE_TIMEOUT_MS = 5_000;
 export interface ExecuteScanOptions {
   db?: Database;
   lookupFn?: DnsLookupFn;
+  probeRequestFn?: ProbeRequestFn;
   moduleTimeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -65,6 +67,8 @@ export async function executeScan(
       resolvedAddresses: validatedTarget.addresses,
       signal: options.signal ?? new AbortController().signal,
       timeoutMs: moduleTimeoutMs,
+      lookupFn: options.lookupFn,
+      probeRequestFn: options.probeRequestFn,
     };
 
     const modules = registry.list();

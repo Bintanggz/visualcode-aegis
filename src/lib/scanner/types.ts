@@ -1,6 +1,8 @@
+import type http from "node:http";
+import type https from "node:https";
 import { z } from "zod";
 import type { HeaderAuditEntry } from "@/db/schema";
-import type { DnsAddressRecord } from "@/lib/security/url-ssrf";
+import type { DnsAddressRecord, DnsLookupFn } from "@/lib/security/url-ssrf";
 
 export const scanLifecycleStatusSchema = z.enum([
   "QUEUED",
@@ -27,6 +29,12 @@ export const scanFindingInputSchema = z.object({
 });
 export type ScanFindingInput = z.infer<typeof scanFindingInputSchema>;
 
+export type ProbeRequestFn = (
+  protocol: "http:" | "https:",
+  options: http.RequestOptions & https.RequestOptions,
+  callback: (res: http.IncomingMessage) => void
+) => http.ClientRequest;
+
 export interface ScanExecutionContext {
   scanId: string;
   siteId: string;
@@ -38,6 +46,8 @@ export interface ScanExecutionContext {
   resolvedAddresses: DnsAddressRecord[];
   signal: AbortSignal;
   timeoutMs: number;
+  lookupFn?: DnsLookupFn;
+  probeRequestFn?: ProbeRequestFn;
 }
 
 export interface ScanModuleMetrics {
@@ -45,6 +55,12 @@ export interface ScanModuleMetrics {
   httpStatus?: number | null;
   latencyMs?: number | null;
   redirectCount?: number;
+  finalUrl?: string;
+  redirectChain?: Array<{ url: string; statusCode: number }>;
+  httpsAvailable?: boolean;
+  serverBanner?: string | null;
+  contentType?: string | null;
+  contentLength?: number | null;
   tlsValid?: boolean | null;
   tlsIssuer?: string | null;
   tlsValidTo?: Date | null;

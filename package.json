@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:db": "node --env-file=.env.local ./node_modules/vitest/vitest.mjs run --no-file-parallelism src/db/__tests__/integrity.db.test.ts",
+    "test:net": "vitest run src/lib/scanner/__tests__/ssrf-probe.net.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file=.env.local ./node_modules/drizzle-kit/bin.cjs migrate",
     "db:push": "drizzle-kit push"
